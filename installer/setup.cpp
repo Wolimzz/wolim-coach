@@ -18,20 +18,14 @@
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "dwmapi.lib")
-
 static const int ID_EDIT_PATH    = 101;
 static const int ID_BTN_BROWSE   = 102;
-static const int ID_CHK_SC_RUST  = 103;
-static const int ID_CHK_SC_CPP   = 104;
-static const int ID_CHK_LAUNCH   = 105;
-static const int ID_BTN_INSTALL  = 106;
-static const int ID_BTN_CLOSE    = 107;
-static const int ID_PROGRESS     = 108;
-static const int ID_LBL_STATUS   = 109;
+static const int ID_CHK_SHORTCUT = 103;
+static const int ID_CHK_LAUNCH   = 104;
+static const int ID_BTN_INSTALL  = 105;
+static const int ID_BTN_CLOSE    = 106;
+static const int ID_PROGRESS     = 107;
+static const int ID_LBL_STATUS   = 108;
 
 static const UINT WM_INSTALL_DONE = WM_USER + 10;
 static const UINT WM_INSTALL_STAT = WM_USER + 11;
@@ -55,8 +49,7 @@ static HFONT  g_fBtn = NULL;
 
 static HWND g_hWnd = NULL;
 static HWND g_hEditPath = NULL;
-static HWND g_hChkScRust = NULL;
-static HWND g_hChkScCpp = NULL;
+static HWND g_hChkShortcut = NULL;
 static HWND g_hChkLaunch = NULL;
 static HWND g_hBtnInstall = NULL;
 static HWND g_hBtnBrowse = NULL;
@@ -66,12 +59,11 @@ static HWND g_hStatus = NULL;
 static bool g_installing = false;
 static bool g_installedOk = false;
 
-static wchar_t g_statusBuf[512] = L"Kurulum klasörünü seçip \"Kur\" butonuna tıkla.";
+static wchar_t g_statusBuf[512] = L"Kurulum klasörünü seçip \"Kurulumu Başlat\" butonuna tıkla.";
 
 struct InstallParams {
     std::wstring destDir;
-    bool createScRust;
-    bool createScCpp;
+    bool createShortcut;
     bool launchAfter;
 };
 
@@ -166,7 +158,7 @@ static bool extractPayloadFromSelf(const std::wstring& tempZipPath) {
     seekPos.QuadPart = (LONGLONG)footer.offset;
     SetFilePointerEx(hIn, seekPos, NULL, FILE_BEGIN);
 
-    std::vector<BYTE> buf(1024 * 1024); // 1 MB buffer
+    std::vector<BYTE> buf(1024 * 1024);
     uint64_t remaining = footer.size;
     bool ok = true;
     while (remaining > 0) {
@@ -249,25 +241,20 @@ static DWORD WINAPI installThreadProc(LPVOID param) {
     DeleteFileW(tempZip.c_str());
     SendMessageW(g_hProgress, PBM_SETPOS, 85, 0);
 
-    wchar_t desktopDir[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, desktopDir))) {
-        if (p->createScRust) {
-            createShortcut(p->destDir + L"\\WolimCoach.exe",
-                           std::wstring(desktopDir) + L"\\Wolim Coach.lnk",
-                           p->destDir, L"Wolim Coach (Rust + Slint) - by Wolimz");
-        }
-        if (p->createScCpp) {
+    if (p->createShortcut) {
+        wchar_t desktopDir[MAX_PATH] = {0};
+        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, desktopDir))) {
             createShortcut(p->destDir + L"\\ChessCoach.exe",
-                           std::wstring(desktopDir) + L"\\Wolim Coach (C++).lnk",
-                           p->destDir, L"Wolim Coach (C++ / Win32) - by Wolimz");
+                           std::wstring(desktopDir) + L"\\Wolim Coach.lnk",
+                           p->destDir, L"Wolim Coach - by Wolimz");
         }
     }
 
     SendMessageW(g_hProgress, PBM_SETPOS, 100, 0);
-    postStatus(L"Kurulum başarıyla tamamlandı! Wolim Coach hazır.");
+    postStatus(L"Kurulum başarıyla tamamlandı! ChessCoach.exe hazır.");
 
     if (p->launchAfter) {
-        std::wstring exe = p->destDir + L"\\WolimCoach.exe";
+        std::wstring exe = p->destDir + L"\\ChessCoach.exe";
         if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
             ShellExecuteW(NULL, L"open", exe.c_str(), NULL, p->destDir.c_str(), SW_SHOWNORMAL);
         }
@@ -299,18 +286,17 @@ static void browseForFolder(HWND hwnd) {
     }
 }
 
-static void drawRoundedButton(LPDRAWITEMSTRUCT dis, bool isPrimary, bool isHover) {
+static void drawRoundedButton(LPDRAWITEMSTRUCT dis, bool isPrimary) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     bool pressed = (dis->itemState & ODS_SELECTED) != 0;
     bool disabled = (dis->itemState & ODS_DISABLED) != 0;
 
-    HBRUSH bgBrush = isPrimary ? g_brCard : g_brCard;
-    FillRect(hdc, &rc, bgBrush);
+    FillRect(hdc, &rc, g_brCard);
 
     COLORREF fill = CLR_INPUT;
     if (disabled) fill = RGB(36, 44, 58);
-    else if (isPrimary) fill = pressed ? RGB(37, 99, 235) : (isHover ? RGB(79, 146, 255) : CLR_BLUE);
+    else if (isPrimary) fill = pressed ? RGB(37, 99, 235) : CLR_BLUE;
     else fill = pressed ? RGB(43, 54, 72) : RGB(30, 38, 51);
 
     HBRUSH br = CreateSolidBrush(fill);
@@ -365,42 +351,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             420, 186, 98, 32, hwnd, (HMENU)(INT_PTR)ID_BTN_BROWSE, NULL, NULL);
 
-        g_hChkScRust = CreateWindowExW(0, L"BUTTON", L"Masaüstü kısayolu oluştur (Wolim Coach • Rust + Slint)",
+        g_hChkShortcut = CreateWindowExW(0, L"BUTTON", L"Masaüstü kısayolu oluştur (Wolim Coach)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            42, 238, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_SC_RUST, NULL, NULL);
-        SendMessageW(g_hChkScRust, WM_SETFONT, (WPARAM)g_fBody, TRUE);
-        SendMessageW(g_hChkScRust, BM_SETCHECK, BST_CHECKED, 0);
-
-        g_hChkScCpp = CreateWindowExW(0, L"BUTTON", L"Masaüstü kısayolu oluştur (ChessCoach • C++ / Win32)",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            42, 268, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_SC_CPP, NULL, NULL);
-        SendMessageW(g_hChkScCpp, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+            42, 240, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_SHORTCUT, NULL, NULL);
+        SendMessageW(g_hChkShortcut, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+        SendMessageW(g_hChkShortcut, BM_SETCHECK, BST_CHECKED, 0);
 
         g_hChkLaunch = CreateWindowExW(0, L"BUTTON", L"Kurulum bitince Wolim Coach'u başlat",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            42, 298, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_LAUNCH, NULL, NULL);
+            42, 272, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_LAUNCH, NULL, NULL);
         SendMessageW(g_hChkLaunch, WM_SETFONT, (WPARAM)g_fBody, TRUE);
         SendMessageW(g_hChkLaunch, BM_SETCHECK, BST_CHECKED, 0);
 
         g_hProgress = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
             WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-            40, 344, 478, 16, hwnd, (HMENU)(INT_PTR)ID_PROGRESS, NULL, NULL);
+            40, 320, 478, 16, hwnd, (HMENU)(INT_PTR)ID_PROGRESS, NULL, NULL);
         SendMessageW(g_hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
         SendMessageW(g_hProgress, PBM_SETBKCOLOR, 0, (LPARAM)CLR_INPUT);
         SendMessageW(g_hProgress, PBM_SETBARCOLOR, 0, (LPARAM)CLR_BLUE);
 
         g_hStatus = CreateWindowExW(0, L"STATIC", g_statusBuf,
             WS_CHILD | WS_VISIBLE,
-            40, 368, 478, 22, hwnd, (HMENU)(INT_PTR)ID_LBL_STATUS, NULL, NULL);
+            40, 344, 478, 22, hwnd, (HMENU)(INT_PTR)ID_LBL_STATUS, NULL, NULL);
         SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)g_fSub, TRUE);
 
         g_hBtnClose = CreateWindowExW(0, L"BUTTON", L"Kapat",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            280, 412, 110, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_CLOSE, NULL, NULL);
+            280, 392, 110, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_CLOSE, NULL, NULL);
 
         g_hBtnInstall = CreateWindowExW(0, L"BUTTON", L"Kurulumu Başlat",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            400, 412, 140, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_INSTALL, NULL, NULL);
+            400, 392, 140, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_INSTALL, NULL, NULL);
         return 0;
     }
     case WM_PAINT: {
@@ -410,16 +391,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         GetClientRect(hwnd, &rc);
         FillRect(hdc, &rc, g_brBg);
 
-        // Card container
         HBRUSH oldBr = (HBRUSH)SelectObject(hdc, g_brCard);
         HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
         HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-        RoundRect(hdc, 22, 128, rc.right - 22, 398, 16, 16);
+        RoundRect(hdc, 22, 128, rc.right - 22, 378, 16, 16);
         SelectObject(hdc, oldBr);
         SelectObject(hdc, oldPen);
         DeleteObject(pen);
 
-        // Accent bar
         HBRUSH accent = CreateSolidBrush(CLR_BLUE);
         RECT ab = { 24, 28, 30, 82 };
         FillRect(hdc, &ab, accent);
@@ -434,10 +413,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SelectObject(hdc, g_fSub);
         SetTextColor(hdc, CLR_MUTED);
         RECT t2 = { 44, 58, rc.right - 24, 84 };
-        DrawTextW(hdc, L"by Wolimz  •  Dual-Engine Satranç Asistanı (Rust + Slint & C++ + Stockfish)", -1, &t2, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, L"by Wolimz  •  Dual-Engine Satranç Asistanı (ChessCoach + Stockfish)", -1, &t2, DT_LEFT | DT_SINGLELINE);
 
         RECT t3 = { 24, 98, rc.right - 24, 122 };
-        DrawTextW(hdc, L"Paket içeriği: WolimCoach.exe, ChessCoach.exe, engines\\stockfish ve update.bat", -1, &t3, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, L"Paket içeriği: ChessCoach.exe, engines\\stockfish ve update.bat", -1, &t3, DT_LEFT | DT_SINGLELINE);
 
         SelectObject(hdc, g_fBody);
         SetTextColor(hdc, CLR_TEXT);
@@ -464,10 +443,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_DRAWITEM: {
         LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
         if (dis->CtlID == ID_BTN_INSTALL) {
-            drawRoundedButton(dis, true, false);
+            drawRoundedButton(dis, true);
             return TRUE;
         } else if (dis->CtlID == ID_BTN_BROWSE || dis->CtlID == ID_BTN_CLOSE) {
-            drawRoundedButton(dis, false, false);
+            drawRoundedButton(dis, false);
             return TRUE;
         }
         break;
@@ -497,9 +476,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             InstallParams* p = new InstallParams();
             p->destDir = dest;
-            p->createScRust = (SendMessageW(g_hChkScRust, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            p->createScCpp  = (SendMessageW(g_hChkScCpp,  BM_GETCHECK, 0, 0) == BST_CHECKED);
-            p->launchAfter  = (SendMessageW(g_hChkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            p->createShortcut = (SendMessageW(g_hChkShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            p->launchAfter    = (SendMessageW(g_hChkLaunch,   BM_GETCHECK, 0, 0) == BST_CHECKED);
 
             CreateThread(NULL, 0, installThreadProc, p, 0, NULL);
         }
@@ -552,7 +530,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.lpszClassName = L"WolimCoachSetupWnd";
     RegisterClassExW(&wc);
 
-    int W = 576, H = 504;
+    int W = 576, H = 484;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
