@@ -12,59 +12,74 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <objbase.h>
-#include <dwmapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string>
 #include <vector>
 
-static const int ID_EDIT_PATH    = 101;
-static const int ID_BTN_BROWSE   = 102;
-static const int ID_CHK_SHORTCUT = 103;
-static const int ID_CHK_LAUNCH   = 104;
-static const int ID_BTN_INSTALL  = 105;
-static const int ID_BTN_CLOSE    = 106;
-static const int ID_PROGRESS     = 107;
-static const int ID_LBL_STATUS   = 108;
+// Control IDs
+static const int ID_BTN_BACK     = 101;
+static const int ID_BTN_NEXT     = 102;
+static const int ID_BTN_CANCEL   = 103;
+static const int ID_EDIT_PATH    = 104;
+static const int ID_BTN_BROWSE   = 105;
+static const int ID_CHK_DESKTOP  = 106;
+static const int ID_CHK_LAUNCH   = 107;
+static const int ID_PROGRESS     = 108;
+static const int ID_LBL_STATUS   = 109;
+static const int ID_LBL_PERCENT  = 110;
 
 static const UINT WM_INSTALL_DONE = WM_USER + 10;
 static const UINT WM_INSTALL_STAT = WM_USER + 11;
 
-static const COLORREF CLR_BG     = RGB(15, 19, 26);   // #0F131A
-static const COLORREF CLR_CARD   = RGB(22, 28, 38);   // #161C26
-static const COLORREF CLR_INPUT  = RGB(30, 38, 51);   // #1E2633
-static const COLORREF CLR_BORDER = RGB(43, 54, 72);   // #2B3648
-static const COLORREF CLR_TEXT   = RGB(238, 242, 248);
-static const COLORREF CLR_MUTED  = RGB(148, 163, 184);
-static const COLORREF CLR_BLUE   = RGB(59, 130, 246); // #3B82F6
-static const COLORREF CLR_GREEN  = RGB(16, 185, 129); // #10B981
+// Classic Windows Wizard Colors
+static const COLORREF CLR_WHITE  = RGB(255, 255, 255);
+static const COLORREF CLR_BG     = RGB(240, 240, 240);
+static const COLORREF CLR_SIDE   = RGB(26, 62, 114);
+static const COLORREF CLR_ACCENT = RGB(59, 130, 246);
+static const COLORREF CLR_LINE   = RGB(200, 200, 200);
+static const COLORREF CLR_TEXT   = RGB(24, 24, 24);
+static const COLORREF CLR_MUTED  = RGB(96, 96, 96);
 
-static HBRUSH g_brBg = NULL;
-static HBRUSH g_brCard = NULL;
-static HBRUSH g_brInput = NULL;
-static HFONT  g_fTitle = NULL;
-static HFONT  g_fSub = NULL;
-static HFONT  g_fBody = NULL;
-static HFONT  g_fBtn = NULL;
+enum WizardPage {
+    PAGE_WELCOME = 0,
+    PAGE_PATH    = 1,
+    PAGE_TASKS   = 2,
+    PAGE_INSTALL = 3,
+    PAGE_FINISH  = 4
+};
 
-static HWND g_hWnd = NULL;
-static HWND g_hEditPath = NULL;
-static HWND g_hChkShortcut = NULL;
-static HWND g_hChkLaunch = NULL;
-static HWND g_hBtnInstall = NULL;
-static HWND g_hBtnBrowse = NULL;
-static HWND g_hBtnClose = NULL;
-static HWND g_hProgress = NULL;
-static HWND g_hStatus = NULL;
+static WizardPage g_page = PAGE_WELCOME;
 static bool g_installing = false;
 static bool g_installedOk = false;
+static std::wstring g_destDir;
+static bool g_createDesktop = true;
+static bool g_launchAfter = true;
+static wchar_t g_statusBuf[512] = L"Hazırlanıyor...";
+static int g_percent = 0;
 
-static wchar_t g_statusBuf[512] = L"Kurulum klasörünü seçip \"Kurulumu Başlat\" butonuna tıkla.";
+static HBRUSH g_brWhite = NULL;
+static HBRUSH g_brBg = NULL;
+static HFONT g_fWelcomeTitle = NULL;
+static HFONT g_fHeaderTitle = NULL;
+static HFONT g_fBody = NULL;
+static HFONT g_fBold = NULL;
+
+static HWND g_hWnd = NULL;
+static HWND g_hBtnBack = NULL;
+static HWND g_hBtnNext = NULL;
+static HWND g_hBtnCancel = NULL;
+static HWND g_hEditPath = NULL;
+static HWND g_hBtnBrowse = NULL;
+static HWND g_hChkDesktop = NULL;
+static HWND g_hChkLaunch = NULL;
+static HWND g_hProgress = NULL;
+static HWND g_hStatus = NULL;
+static HWND g_hPercent = NULL;
 
 struct InstallParams {
     std::wstring destDir;
-    bool createShortcut;
-    bool launchAfter;
+    bool createDesktop;
 };
 
 #pragma pack(push, 1)
@@ -83,10 +98,11 @@ static std::wstring getDefaultInstallDir() {
     return L"C:\\WolimCoach";
 }
 
-static void postStatus(const std::wstring& msg) {
+static void postStatus(const std::wstring& msg, int pct) {
     wcsncpy(g_statusBuf, msg.c_str(), 511);
     g_statusBuf[511] = 0;
-    PostMessageW(g_hWnd, WM_INSTALL_STAT, 0, 0);
+    g_percent = pct;
+    PostMessageW(g_hWnd, WM_INSTALL_STAT, (WPARAM)pct, 0);
 }
 
 static bool createDirectoryRecursive(const std::wstring& path) {
@@ -161,6 +177,7 @@ static bool extractPayloadFromSelf(const std::wstring& tempZipPath) {
     std::vector<BYTE> buf(1024 * 1024);
     uint64_t remaining = footer.size;
     bool ok = true;
+    int lastPct = 10;
     while (remaining > 0) {
         DWORD toRead = (remaining > buf.size()) ? (DWORD)buf.size() : (DWORD)remaining;
         DWORD r = 0, w = 0;
@@ -168,7 +185,10 @@ static bool extractPayloadFromSelf(const std::wstring& tempZipPath) {
         if (!WriteFile(hOut, buf.data(), r, &w, NULL) || w != r) { ok = false; break; }
         remaining -= r;
         int pct = (int)(10 + ((footer.size - remaining) * 40 / footer.size));
-        SendMessageW(g_hProgress, PBM_SETPOS, pct, 0);
+        if (pct != lastPct) {
+            lastPct = pct;
+            postStatus(L"Kurulum paketi çıkarılıyor...", pct);
+        }
     }
 
     CloseHandle(hOut);
@@ -204,10 +224,9 @@ static DWORD WINAPI installThreadProc(LPVOID param) {
     InstallParams* p = (InstallParams*)param;
     CoInitialize(NULL);
 
-    SendMessageW(g_hProgress, PBM_SETPOS, 5, 0);
-    postStatus(L"Hedef klasör hazırlanıyor...");
+    postStatus(L"Hedef klasör oluşturuluyor...", 5);
     if (!createDirectoryRecursive(p->destDir)) {
-        postStatus(L"Hata: Hedef klasör oluşturulamadı. Farklı bir klasör seçin.");
+        postStatus(L"Hata: Hedef klasör oluşturulamadı.", 0);
         PostMessageW(g_hWnd, WM_INSTALL_DONE, 0, 0);
         delete p;
         CoUninitialize();
@@ -218,20 +237,19 @@ static DWORD WINAPI installThreadProc(LPVOID param) {
     GetTempPathW(MAX_PATH, tempDir);
     std::wstring tempZip = std::wstring(tempDir) + L"wolim_coach_payload.zip";
 
-    postStatus(L"Kurulum paketi çıkarılıyor (1/2)...");
+    postStatus(L"Kurulum paketi çıkarılıyor...", 10);
     if (!extractPayloadFromSelf(tempZip)) {
-        postStatus(L"Hata: Gömülü kurulum paketi okunamadı.");
+        postStatus(L"Hata: Gömülü kurulum paketi okunamadı.", 0);
         PostMessageW(g_hWnd, WM_INSTALL_DONE, 0, 0);
         delete p;
         CoUninitialize();
         return 1;
     }
 
-    SendMessageW(g_hProgress, PBM_SETPOS, 55, 0);
-    postStatus(L"Dosyalar kuruluyor (2/2 — Stockfish dahil)...");
+    postStatus(L"ChessCoach.exe ve Stockfish dosyaları kuruluyor...", 60);
     if (!runTarExtract(tempZip, p->destDir)) {
         DeleteFileW(tempZip.c_str());
-        postStatus(L"Hata: Dosyalar açılamadı. Klasör iznini kontrol edin.");
+        postStatus(L"Hata: Dosyalar çıkarılamadı. Klasör iznini kontrol edin.", 0);
         PostMessageW(g_hWnd, WM_INSTALL_DONE, 0, 0);
         delete p;
         CoUninitialize();
@@ -239,9 +257,9 @@ static DWORD WINAPI installThreadProc(LPVOID param) {
     }
 
     DeleteFileW(tempZip.c_str());
-    SendMessageW(g_hProgress, PBM_SETPOS, 85, 0);
+    postStatus(L"Kısayollar oluşturuluyor...", 88);
 
-    if (p->createShortcut) {
+    if (p->createDesktop) {
         wchar_t desktopDir[MAX_PATH] = {0};
         if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, desktopDir))) {
             createShortcut(p->destDir + L"\\ChessCoach.exe",
@@ -250,16 +268,7 @@ static DWORD WINAPI installThreadProc(LPVOID param) {
         }
     }
 
-    SendMessageW(g_hProgress, PBM_SETPOS, 100, 0);
-    postStatus(L"Kurulum başarıyla tamamlandı! ChessCoach.exe hazır.");
-
-    if (p->launchAfter) {
-        std::wstring exe = p->destDir + L"\\ChessCoach.exe";
-        if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            ShellExecuteW(NULL, L"open", exe.c_str(), NULL, p->destDir.c_str(), SW_SHOWNORMAL);
-        }
-    }
-
+    postStatus(L"Tamamlandı.", 100);
     PostMessageW(g_hWnd, WM_INSTALL_DONE, 1, 0);
     delete p;
     CoUninitialize();
@@ -286,102 +295,135 @@ static void browseForFolder(HWND hwnd) {
     }
 }
 
-static void drawRoundedButton(LPDRAWITEMSTRUCT dis, bool isPrimary) {
-    HDC hdc = dis->hDC;
-    RECT rc = dis->rcItem;
-    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+static void updatePageUI() {
+    bool isWelcome = (g_page == PAGE_WELCOME);
+    bool isPath    = (g_page == PAGE_PATH);
+    bool isTasks   = (g_page == PAGE_TASKS);
+    bool isInstall = (g_page == PAGE_INSTALL);
+    bool isFinish  = (g_page == PAGE_FINISH);
 
-    FillRect(hdc, &rc, g_brCard);
+    ShowWindow(g_hEditPath,   isPath ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hBtnBrowse,  isPath ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hChkDesktop, isTasks ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hChkLaunch,  isFinish ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hProgress,   isInstall ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hStatus,     isInstall ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hPercent,    isInstall ? SW_SHOW : SW_HIDE);
 
-    COLORREF fill = CLR_INPUT;
-    if (disabled) fill = RGB(36, 44, 58);
-    else if (isPrimary) fill = pressed ? RGB(37, 99, 235) : CLR_BLUE;
-    else fill = pressed ? RGB(43, 54, 72) : RGB(30, 38, 51);
+    if (isWelcome) {
+        EnableWindow(g_hBtnBack, FALSE);
+        SetWindowTextW(g_hBtnNext, L"İleri >");
+        EnableWindow(g_hBtnNext, TRUE);
+        EnableWindow(g_hBtnCancel, TRUE);
+    } else if (isPath) {
+        EnableWindow(g_hBtnBack, TRUE);
+        SetWindowTextW(g_hBtnNext, L"İleri >");
+        EnableWindow(g_hBtnNext, TRUE);
+        EnableWindow(g_hBtnCancel, TRUE);
+    } else if (isTasks) {
+        EnableWindow(g_hBtnBack, TRUE);
+        SetWindowTextW(g_hBtnNext, L"Kur");
+        EnableWindow(g_hBtnNext, TRUE);
+        EnableWindow(g_hBtnCancel, TRUE);
+    } else if (isInstall) {
+        EnableWindow(g_hBtnBack, FALSE);
+        SetWindowTextW(g_hBtnNext, L"Kur");
+        EnableWindow(g_hBtnNext, FALSE);
+        EnableWindow(g_hBtnCancel, FALSE);
+    } else if (isFinish) {
+        EnableWindow(g_hBtnBack, FALSE);
+        SetWindowTextW(g_hBtnNext, L"Son");
+        EnableWindow(g_hBtnNext, TRUE);
+        EnableWindow(g_hBtnCancel, FALSE);
+    }
 
-    HBRUSH br = CreateSolidBrush(fill);
-    HPEN pen = CreatePen(PS_SOLID, 1, isPrimary ? fill : CLR_BORDER);
-    HGDIOBJ oldB = SelectObject(hdc, br);
-    HGDIOBJ oldP = SelectObject(hdc, pen);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
-    SelectObject(hdc, oldB);
-    SelectObject(hdc, oldP);
-    DeleteObject(br);
-    DeleteObject(pen);
+    InvalidateRect(g_hWnd, NULL, TRUE);
+}
 
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, disabled ? CLR_MUTED : CLR_TEXT);
-    SelectObject(hdc, g_fBtn);
-
-    wchar_t text[128] = {0};
-    GetWindowTextW(dis->hwndItem, text, 128);
-    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+static void drawLine(HDC hdc, int x1, int y1, int x2, int y2, COLORREF clr) {
+    HPEN p = CreatePen(PS_SOLID, 1, clr);
+    HGDIOBJ old = SelectObject(hdc, p);
+    MoveToEx(hdc, x1, y1, NULL);
+    LineTo(hdc, x2, y2);
+    SelectObject(hdc, old);
+    DeleteObject(p);
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE: {
-        BOOL dark = TRUE;
-        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+        g_brWhite = CreateSolidBrush(CLR_WHITE);
+        g_brBg    = CreateSolidBrush(CLR_BG);
 
-        g_brBg = CreateSolidBrush(CLR_BG);
-        g_brCard = CreateSolidBrush(CLR_CARD);
-        g_brInput = CreateSolidBrush(CLR_INPUT);
+        g_fWelcomeTitle = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        g_fHeaderTitle = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        g_fBody = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        g_fBold = CreateFontW(14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
-        g_fTitle = CreateFontW(28, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        g_fSub   = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        g_fBody  = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        g_fBtn   = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        g_destDir = getDefaultInstallDir();
 
-        std::wstring defDir = getDefaultInstallDir();
-        g_hEditPath = CreateWindowExW(0, L"EDIT", defDir.c_str(),
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
-            40, 186, 370, 32, hwnd, (HMENU)(INT_PTR)ID_EDIT_PATH, NULL, NULL);
+        // Destination Path page controls
+        g_hEditPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", g_destDir.c_str(),
+            WS_CHILD | ES_AUTOHSCROLL,
+            26, 152, 344, 24, hwnd, (HMENU)(INT_PTR)ID_EDIT_PATH, NULL, NULL);
         SendMessageW(g_hEditPath, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 
         g_hBtnBrowse = CreateWindowExW(0, L"BUTTON", L"Gözat...",
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            420, 186, 98, 32, hwnd, (HMENU)(INT_PTR)ID_BTN_BROWSE, NULL, NULL);
+            WS_CHILD | BS_PUSHBUTTON,
+            378, 150, 92, 27, hwnd, (HMENU)(INT_PTR)ID_BTN_BROWSE, NULL, NULL);
+        SendMessageW(g_hBtnBrowse, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 
-        g_hChkShortcut = CreateWindowExW(0, L"BUTTON", L"Masaüstü kısayolu oluştur (Wolim Coach)",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            42, 240, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_SHORTCUT, NULL, NULL);
-        SendMessageW(g_hChkShortcut, WM_SETFONT, (WPARAM)g_fBody, TRUE);
-        SendMessageW(g_hChkShortcut, BM_SETCHECK, BST_CHECKED, 0);
+        // Tasks page controls
+        g_hChkDesktop = CreateWindowExW(0, L"BUTTON", L"Masaüstü kısayolu oluştur (Wolim Coach)",
+            WS_CHILD | BS_AUTOCHECKBOX,
+            32, 138, 380, 22, hwnd, (HMENU)(INT_PTR)ID_CHK_DESKTOP, NULL, NULL);
+        SendMessageW(g_hChkDesktop, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+        SendMessageW(g_hChkDesktop, BM_SETCHECK, BST_CHECKED, 0);
 
-        g_hChkLaunch = CreateWindowExW(0, L"BUTTON", L"Kurulum bitince Wolim Coach'u başlat",
-            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            42, 272, 460, 24, hwnd, (HMENU)(INT_PTR)ID_CHK_LAUNCH, NULL, NULL);
+        // Install page controls
+        g_hStatus = CreateWindowExW(0, L"STATIC", g_statusBuf,
+            WS_CHILD,
+            26, 108, 380, 20, hwnd, (HMENU)(INT_PTR)ID_LBL_STATUS, NULL, NULL);
+        SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)g_fBody, TRUE);
+
+        g_hPercent = CreateWindowExW(0, L"STATIC", L"0%",
+            WS_CHILD | SS_RIGHT,
+            410, 108, 60, 20, hwnd, (HMENU)(INT_PTR)ID_LBL_PERCENT, NULL, NULL);
+        SendMessageW(g_hPercent, WM_SETFONT, (WPARAM)g_fBold, TRUE);
+
+        g_hProgress = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
+            WS_CHILD | PBS_SMOOTH,
+            26, 134, 444, 22, hwnd, (HMENU)(INT_PTR)ID_PROGRESS, NULL, NULL);
+        SendMessageW(g_hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+
+        // Finish page controls
+        g_hChkLaunch = CreateWindowExW(0, L"BUTTON", L"Wolim Coach'u şimdi başlat",
+            WS_CHILD | BS_AUTOCHECKBOX,
+            188, 178, 280, 22, hwnd, (HMENU)(INT_PTR)ID_CHK_LAUNCH, NULL, NULL);
         SendMessageW(g_hChkLaunch, WM_SETFONT, (WPARAM)g_fBody, TRUE);
         SendMessageW(g_hChkLaunch, BM_SETCHECK, BST_CHECKED, 0);
 
-        g_hProgress = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
-            WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-            40, 320, 478, 16, hwnd, (HMENU)(INT_PTR)ID_PROGRESS, NULL, NULL);
-        SendMessageW(g_hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
-        SendMessageW(g_hProgress, PBM_SETBKCOLOR, 0, (LPARAM)CLR_INPUT);
-        SendMessageW(g_hProgress, PBM_SETBARCOLOR, 0, (LPARAM)CLR_BLUE);
+        // Classic bottom navigation buttons
+        g_hBtnBack = CreateWindowExW(0, L"BUTTON", L"< Geri",
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            204, 326, 86, 26, hwnd, (HMENU)(INT_PTR)ID_BTN_BACK, NULL, NULL);
+        SendMessageW(g_hBtnBack, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 
-        g_hStatus = CreateWindowExW(0, L"STATIC", g_statusBuf,
-            WS_CHILD | WS_VISIBLE,
-            40, 344, 478, 22, hwnd, (HMENU)(INT_PTR)ID_LBL_STATUS, NULL, NULL);
-        SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)g_fSub, TRUE);
+        g_hBtnNext = CreateWindowExW(0, L"BUTTON", L"İleri >",
+            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+            296, 326, 86, 26, hwnd, (HMENU)(INT_PTR)ID_BTN_NEXT, NULL, NULL);
+        SendMessageW(g_hBtnNext, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 
-        g_hBtnClose = CreateWindowExW(0, L"BUTTON", L"Kapat",
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            280, 392, 110, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_CLOSE, NULL, NULL);
+        g_hBtnCancel = CreateWindowExW(0, L"BUTTON", L"İptal",
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            394, 326, 82, 26, hwnd, (HMENU)(INT_PTR)ID_BTN_CANCEL, NULL, NULL);
+        SendMessageW(g_hBtnCancel, WM_SETFONT, (WPARAM)g_fBody, TRUE);
 
-        g_hBtnInstall = CreateWindowExW(0, L"BUTTON", L"Kurulumu Başlat",
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            400, 392, 140, 38, hwnd, (HMENU)(INT_PTR)ID_BTN_INSTALL, NULL, NULL);
+        updatePageUI();
         return 0;
     }
     case WM_PAINT: {
@@ -389,129 +431,234 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc;
         GetClientRect(hwnd, &rc);
-        FillRect(hdc, &rc, g_brBg);
 
-        HBRUSH oldBr = (HBRUSH)SelectObject(hdc, g_brCard);
-        HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-        HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-        RoundRect(hdc, 22, 128, rc.right - 22, 378, 16, 16);
-        SelectObject(hdc, oldBr);
-        SelectObject(hdc, oldPen);
-        DeleteObject(pen);
+        if (g_page == PAGE_WELCOME || g_page == PAGE_FINISH) {
+            // White full panel + left classic sidebar banner
+            FillRect(hdc, &rc, g_brWhite);
+            RECT side = { 0, 0, 164, 314 };
+            HBRUSH brSide = CreateSolidBrush(CLR_SIDE);
+            FillRect(hdc, &side, brSide);
+            DeleteObject(brSide);
 
-        HBRUSH accent = CreateSolidBrush(CLR_BLUE);
-        RECT ab = { 24, 28, 30, 82 };
-        FillRect(hdc, &ab, accent);
-        DeleteObject(accent);
+            RECT stripe = { 160, 0, 164, 314 };
+            HBRUSH brAcc = CreateSolidBrush(CLR_ACCENT);
+            FillRect(hdc, &stripe, brAcc);
+            DeleteObject(brAcc);
 
-        SetBkMode(hdc, TRANSPARENT);
-        SelectObject(hdc, g_fTitle);
-        SetTextColor(hdc, CLR_TEXT);
-        RECT t1 = { 44, 24, rc.right - 24, 58 };
-        DrawTextW(hdc, L"Wolim Coach Kurulumu", -1, &t1, DT_LEFT | DT_SINGLELINE);
+            // Sidebar text
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, CLR_WHITE);
+            SelectObject(hdc, g_fHeaderTitle);
+            RECT st1 = { 18, 28, 152, 56 };
+            DrawTextW(hdc, L"WOLIM COACH", -1, &st1, DT_LEFT | DT_SINGLELINE);
+            SelectObject(hdc, g_fBody);
+            SetTextColor(hdc, RGB(191, 219, 254));
+            RECT st2 = { 18, 52, 152, 74 };
+            DrawTextW(hdc, L"by Wolimz", -1, &st2, DT_LEFT | DT_SINGLELINE);
+            RECT st3 = { 18, 256, 152, 296 };
+            DrawTextW(hdc, L"Dual-Engine\nChessCoach.exe\nStockfish UCI", -1, &st3, DT_LEFT);
 
-        SelectObject(hdc, g_fSub);
-        SetTextColor(hdc, CLR_MUTED);
-        RECT t2 = { 44, 58, rc.right - 24, 84 };
-        DrawTextW(hdc, L"by Wolimz  •  Dual-Engine Satranç Asistanı (ChessCoach + Stockfish)", -1, &t2, DT_LEFT | DT_SINGLELINE);
+            // Right content area
+            SetTextColor(hdc, CLR_TEXT);
+            if (g_page == PAGE_WELCOME) {
+                SelectObject(hdc, g_fWelcomeTitle);
+                RECT t1 = { 188, 24, rc.right - 22, 86 };
+                DrawTextW(hdc, L"Wolim Coach Kurulum\nSihirbazına Hoş Geldiniz", -1, &t1, DT_LEFT | DT_WORDBREAK);
 
-        RECT t3 = { 24, 98, rc.right - 24, 122 };
-        DrawTextW(hdc, L"Paket içeriği: ChessCoach.exe, engines\\stockfish ve update.bat", -1, &t3, DT_LEFT | DT_SINGLELINE);
+                SelectObject(hdc, g_fBody);
+                RECT t2 = { 188, 100, rc.right - 22, 210 };
+                DrawTextW(hdc,
+                    L"Bu sihirbaz bilgisayarınıza Wolim Coach (ChessCoach.exe) "
+                    L"uygulamasını ve gerekli Stockfish motorunu kuracaktır.\n\n"
+                    L"Devam etmek için İleri'ye tıklayın.",
+                    -1, &t2, DT_LEFT | DT_WORDBREAK);
 
-        SelectObject(hdc, g_fBody);
-        SetTextColor(hdc, CLR_TEXT);
-        RECT lbl = { 40, 156, 300, 180 };
-        DrawTextW(hdc, L"Kurulum Klasörü:", -1, &lbl, DT_LEFT | DT_SINGLELINE);
+                SetTextColor(hdc, CLR_MUTED);
+                RECT t3 = { 188, 266, rc.right - 22, 294 };
+                DrawTextW(hdc, L"İçerik: ChessCoach.exe, engines\\stockfish, update.bat", -1, &t3, DT_LEFT | DT_WORDBREAK);
+            } else {
+                SelectObject(hdc, g_fWelcomeTitle);
+                RECT t1 = { 188, 24, rc.right - 22, 86 };
+                DrawTextW(hdc, L"Wolim Coach Kurulumu\nTamamlandı", -1, &t1, DT_LEFT | DT_WORDBREAK);
+
+                SelectObject(hdc, g_fBody);
+                std::wstring doneMsg =
+                    L"Wolim Coach bilgisayarınıza başarıyla kuruldu.\n\n"
+                    L"Konum: " + g_destDir + L"\n\n"
+                    L"Sihirbazı kapatmak için Son'a tıklayın.";
+                RECT t2 = { 188, 100, rc.right - 22, 174 };
+                DrawTextW(hdc, doneMsg.c_str(), -1, &t2, DT_LEFT | DT_WORDBREAK);
+            }
+        } else {
+            // Classic gray body + white top banner
+            FillRect(hdc, &rc, g_brBg);
+            RECT hdr = { 0, 0, rc.right, 64 };
+            FillRect(hdc, &hdr, g_brWhite);
+            drawLine(hdc, 0, 64, rc.right, 64, CLR_LINE);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, CLR_TEXT);
+            SelectObject(hdc, g_fHeaderTitle);
+            RECT hTitle = { 22, 12, rc.right - 22, 34 };
+            SelectObject(hdc, g_fBody);
+            RECT hSub = { 22, 35, rc.right - 22, 56 };
+
+            if (g_page == PAGE_PATH) {
+                SelectObject(hdc, g_fHeaderTitle);
+                DrawTextW(hdc, L"Kurulum Konumunu Seçin", -1, &hTitle, DT_LEFT | DT_SINGLELINE);
+                SelectObject(hdc, g_fBody);
+                SetTextColor(hdc, CLR_MUTED);
+                DrawTextW(hdc, L"Wolim Coach nereye kurulsun?", -1, &hSub, DT_LEFT | DT_SINGLELINE);
+
+                SetTextColor(hdc, CLR_TEXT);
+                RECT d1 = { 26, 86, rc.right - 26, 134 };
+                DrawTextW(hdc,
+                    L"Kurulum programı Wolim Coach'u aşağıdaki klasöre kuracaktır. "
+                    L"Farklı bir klasör seçmek için Gözat'a tıklayın.",
+                    -1, &d1, DT_LEFT | DT_WORDBREAK);
+
+                SetTextColor(hdc, CLR_MUTED);
+                RECT d2 = { 26, 268, rc.right - 26, 290 };
+                DrawTextW(hdc, L"Gerekli disk alanı: yaklaşık 106 MB", -1, &d2, DT_LEFT | DT_SINGLELINE);
+            } else if (g_page == PAGE_TASKS) {
+                SelectObject(hdc, g_fHeaderTitle);
+                DrawTextW(hdc, L"Ek Görevleri Seçin", -1, &hTitle, DT_LEFT | DT_SINGLELINE);
+                SelectObject(hdc, g_fBody);
+                SetTextColor(hdc, CLR_MUTED);
+                DrawTextW(hdc, L"Hangi ek görevler gerçekleştirilsin?", -1, &hSub, DT_LEFT | DT_SINGLELINE);
+
+                SetTextColor(hdc, CLR_TEXT);
+                RECT d1 = { 26, 86, rc.right - 26, 124 };
+                DrawTextW(hdc,
+                    L"Kurulum sırasında yapılmasını istediğiniz ek görevleri seçip Kur'a tıklayın:",
+                    -1, &d1, DT_LEFT | DT_WORDBREAK);
+
+                SetTextColor(hdc, CLR_MUTED);
+                std::wstring sum = L"Hedef klasör:\n" + g_destDir;
+                RECT d2 = { 26, 200, rc.right - 26, 246 };
+                DrawTextW(hdc, sum.c_str(), -1, &d2, DT_LEFT | DT_WORDBREAK);
+            } else if (g_page == PAGE_INSTALL) {
+                SelectObject(hdc, g_fHeaderTitle);
+                DrawTextW(hdc, L"Kuruluyor", -1, &hTitle, DT_LEFT | DT_SINGLELINE);
+                SelectObject(hdc, g_fBody);
+                SetTextColor(hdc, CLR_MUTED);
+                DrawTextW(hdc, L"Lütfen Wolim Coach bilgisayarınıza kurulurken bekleyin.", -1, &hSub, DT_LEFT | DT_SINGLELINE);
+            }
+        }
+
+        // Bottom button bar
+        RECT foot = { 0, 314, rc.right, rc.bottom };
+        FillRect(hdc, &foot, g_brBg);
+        drawLine(hdc, 0, 314, rc.right, 314, CLR_LINE);
 
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
         HDC hdc = (HDC)wParam;
-        HWND ctrl = (HWND)lParam;
-        SetBkColor(hdc, CLR_CARD);
-        SetTextColor(hdc, (ctrl == g_hStatus && g_installedOk) ? CLR_GREEN :
-                          (ctrl == g_hStatus ? CLR_MUTED : CLR_TEXT));
-        return (LRESULT)g_brCard;
-    }
-    case WM_CTLCOLOREDIT: {
-        HDC hdc = (HDC)wParam;
-        SetBkColor(hdc, CLR_INPUT);
+        SetBkColor(hdc, CLR_BG);
         SetTextColor(hdc, CLR_TEXT);
-        return (LRESULT)g_brInput;
+        return (LRESULT)g_brBg;
     }
-    case WM_DRAWITEM: {
-        LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
-        if (dis->CtlID == ID_BTN_INSTALL) {
-            drawRoundedButton(dis, true);
-            return TRUE;
-        } else if (dis->CtlID == ID_BTN_BROWSE || dis->CtlID == ID_BTN_CLOSE) {
-            drawRoundedButton(dis, false);
-            return TRUE;
+    case WM_CTLCOLORBTN: {
+        HDC hdc = (HDC)wParam;
+        HWND ctrl = (HWND)lParam;
+        if (ctrl == g_hChkLaunch) {
+            SetBkColor(hdc, CLR_WHITE);
+            SetTextColor(hdc, CLR_TEXT);
+            return (LRESULT)g_brWhite;
         }
-        break;
+        SetBkColor(hdc, CLR_BG);
+        SetTextColor(hdc, CLR_TEXT);
+        return (LRESULT)g_brBg;
     }
     case WM_COMMAND: {
         int id = LOWORD(wParam);
-        if (id == ID_BTN_BROWSE && !g_installing) {
+        if (id == ID_BTN_BROWSE) {
             browseForFolder(hwnd);
-        } else if (id == ID_BTN_CLOSE) {
-            if (!g_installing) PostQuitMessage(0);
-        } else if (id == ID_BTN_INSTALL && !g_installing) {
-            if (g_installedOk) { PostQuitMessage(0); return 0; }
-            wchar_t pathBuf[MAX_PATH] = {0};
-            GetWindowTextW(g_hEditPath, pathBuf, MAX_PATH);
-            std::wstring dest(pathBuf);
-            while (!dest.empty() && (dest.back() == L' ' || dest.back() == L'\\' || dest.back() == L'/'))
-                dest.pop_back();
-            if (dest.size() < 3) {
-                MessageBoxW(hwnd, L"Lütfen geçerli bir kurulum klasörü seçin.", L"Wolim Coach", MB_ICONWARNING);
-                return 0;
+        } else if (id == ID_BTN_CANCEL) {
+            if (!g_installing) {
+                if (MessageBoxW(hwnd, L"Kurulumdan çıkmak istediğinize emin misiniz?",
+                                L"Wolim Coach Kurulumu", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    PostQuitMessage(0);
+                }
             }
-            g_installing = true;
-            EnableWindow(g_hBtnInstall, FALSE);
-            EnableWindow(g_hBtnBrowse, FALSE);
-            EnableWindow(g_hEditPath, FALSE);
-            EnableWindow(g_hBtnClose, FALSE);
+        } else if (id == ID_BTN_BACK && !g_installing) {
+            if (g_page == PAGE_PATH) g_page = PAGE_WELCOME;
+            else if (g_page == PAGE_TASKS) g_page = PAGE_PATH;
+            updatePageUI();
+        } else if (id == ID_BTN_NEXT && !g_installing) {
+            if (g_page == PAGE_WELCOME) {
+                g_page = PAGE_PATH;
+                updatePageUI();
+            } else if (g_page == PAGE_PATH) {
+                wchar_t buf[MAX_PATH] = {0};
+                GetWindowTextW(g_hEditPath, buf, MAX_PATH);
+                std::wstring dest(buf);
+                while (!dest.empty() && (dest.back() == L' ' || dest.back() == L'\\' || dest.back() == L'/'))
+                    dest.pop_back();
+                if (dest.size() < 3) {
+                    MessageBoxW(hwnd, L"Lütfen geçerli bir kurulum klasörü seçin.",
+                                L"Wolim Coach Kurulumu", MB_ICONWARNING);
+                    return 0;
+                }
+                g_destDir = dest;
+                g_page = PAGE_TASKS;
+                updatePageUI();
+            } else if (g_page == PAGE_TASKS) {
+                g_createDesktop = (SendMessageW(g_hChkDesktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                g_page = PAGE_INSTALL;
+                g_installing = true;
+                updatePageUI();
 
-            InstallParams* p = new InstallParams();
-            p->destDir = dest;
-            p->createShortcut = (SendMessageW(g_hChkShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            p->launchAfter    = (SendMessageW(g_hChkLaunch,   BM_GETCHECK, 0, 0) == BST_CHECKED);
-
-            CreateThread(NULL, 0, installThreadProc, p, 0, NULL);
+                InstallParams* p = new InstallParams();
+                p->destDir = g_destDir;
+                p->createDesktop = g_createDesktop;
+                CreateThread(NULL, 0, installThreadProc, p, 0, NULL);
+            } else if (g_page == PAGE_FINISH) {
+                g_launchAfter = (SendMessageW(g_hChkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                if (g_launchAfter) {
+                    std::wstring exe = g_destDir + L"\\ChessCoach.exe";
+                    if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                        ShellExecuteW(NULL, L"open", exe.c_str(), NULL, g_destDir.c_str(), SW_SHOWNORMAL);
+                    }
+                }
+                PostQuitMessage(0);
+            }
         }
         return 0;
     }
-    case WM_INSTALL_STAT:
+    case WM_INSTALL_STAT: {
         SetWindowTextW(g_hStatus, g_statusBuf);
-        InvalidateRect(g_hStatus, NULL, TRUE);
+        SendMessageW(g_hProgress, PBM_SETPOS, (WPARAM)wParam, 0);
+        wchar_t pbuf[16];
+        swprintf(pbuf, 16, L"%d%%", (int)wParam);
+        SetWindowTextW(g_hPercent, pbuf);
         return 0;
+    }
     case WM_INSTALL_DONE: {
         g_installing = false;
         g_installedOk = (wParam == 1);
-        SetWindowTextW(g_hStatus, g_statusBuf);
-        InvalidateRect(g_hStatus, NULL, TRUE);
-        EnableWindow(g_hBtnClose, TRUE);
         if (g_installedOk) {
-            SendMessageW(g_hProgress, PBM_SETBARCOLOR, 0, (LPARAM)CLR_GREEN);
-            SetWindowTextW(g_hBtnInstall, L"Bitir");
-            EnableWindow(g_hBtnInstall, TRUE);
+            g_page = PAGE_FINISH;
+            updatePageUI();
         } else {
-            EnableWindow(g_hBtnInstall, TRUE);
-            EnableWindow(g_hBtnBrowse, TRUE);
-            EnableWindow(g_hEditPath, TRUE);
+            MessageBoxW(hwnd, g_statusBuf, L"Kurulum Hatası", MB_ICONERROR);
+            g_page = PAGE_PATH;
+            updatePageUI();
         }
         return 0;
     }
+    case WM_CLOSE:
+        if (!g_installing) PostQuitMessage(0);
+        return 0;
     case WM_DESTROY:
+        if (g_brWhite) DeleteObject(g_brWhite);
         if (g_brBg) DeleteObject(g_brBg);
-        if (g_brCard) DeleteObject(g_brCard);
-        if (g_brInput) DeleteObject(g_brInput);
-        if (g_fTitle) DeleteObject(g_fTitle);
-        if (g_fSub) DeleteObject(g_fSub);
+        if (g_fWelcomeTitle) DeleteObject(g_fWelcomeTitle);
+        if (g_fHeaderTitle) DeleteObject(g_fHeaderTitle);
         if (g_fBody) DeleteObject(g_fBody);
-        if (g_fBtn) DeleteObject(g_fBtn);
+        if (g_fBold) DeleteObject(g_fBold);
         PostQuitMessage(0);
         return 0;
     }
@@ -527,14 +674,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(CLR_BG);
-    wc.lpszClassName = L"WolimCoachSetupWnd";
+    wc.lpszClassName = L"WolimCoachClassicSetup";
     RegisterClassExW(&wc);
 
-    int W = 576, H = 484;
+    int W = 508, H = 402;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - W) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - H) / 2;
 
-    g_hWnd = CreateWindowExW(0, wc.lpszClassName, L"Wolim Coach — Kurulum Sihirbazı",
+    g_hWnd = CreateWindowExW(0, wc.lpszClassName, L"Wolim Coach Kurulumu",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         sx, sy, W, H, NULL, NULL, hInst, NULL);
     ShowWindow(g_hWnd, nCmdShow);
