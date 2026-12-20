@@ -1,0 +1,20 @@
+# Derleme ciktilari
+wolim_coach_rs/target/
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk
+
+# Yerel kullanici ayarlari
+config.ini
+
+# Stockfish engine binary (100 MB siniri nedeniyle repoya eklenmez)
+engines/*.exe
+
+# Gecici dosyalar
+*.zip
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
